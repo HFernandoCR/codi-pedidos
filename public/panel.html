@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel de la vendedora</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f4f4f4; }
+  main { max-width: 520px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.4rem; }
+  #resumen { font-weight: 700; margin-bottom: 12px; }
+  #activar { padding: 10px 14px; border: none; border-radius: 10px; background: #ff7a00; color: #fff; margin-bottom: 12px; }
+  .p { background: #fff; border-radius: 12px; padding: 12px; margin-bottom: 10px; border-left: 6px solid #ccc; }
+  .pendiente_pago { border-color: #f2c200; }
+  .pagado { border-color: #1fa64a; }
+  .en_camino { border-color: #1f6fd1; }
+  .entregado { border-color: #888; opacity: .7; }
+  .expirado, .rechazado { border-color: #d33; opacity: .6; }
+  .p small { color: #666; }
+  .p button { margin-top: 8px; margin-right: 6px; padding: 8px 10px; border: none; border-radius: 8px; background: #222; color: #fff; }
+  .nuevo { animation: brillo 1.2s ease 3; }
+  @keyframes brillo { 50% { background: #c9f2d0; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pedidos en tiempo real</h1>
+  <button id="activar">Activar sonido de pagos</button>
+  <div id="resumen"></div>
+  <div id="lista"></div>
+</main>
+<script>
+const nombres = { pendiente_pago: "Esperando pago", pagado: "Pagado", en_camino: "En camino",
+  entregado: "Entregado", expirado: "Expirado", rechazado: "Rechazado" };
+let pagadosVistos = null;
+let audio = null;
+
+document.getElementById("activar").onclick = () => {
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+  sonar();
+  document.getElementById("activar").textContent = "Sonido activado";
+};
+function sonar() {
+  if (!audio) return;
+  [0, 0.18].forEach(t => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+    g.gain.setValueAtTime(0.3, audio.currentTime + t);
+    o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.15);
+  });
+}
+
+async function mover(id, estado) {
+  await fetch(`/api/pedidos/${id}/estado`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ estado }) });
+  cargar();
+}
+
+async function cargar() {
+  const r = await fetch("/api/panel");
+  const lista = await r.json();
+  const pagados = new Set(lista.filter(p => p.pagadoEn).map(p => p.id));
+  const nuevos = pagadosVistos ? [...pagados].filter(id => !pagadosVistos.has(id)) : [];
+  if (nuevos.length) sonar();
+  pagadosVistos = pagados;
+
+  const vendido = lista.filter(p => p.pagadoEn).reduce((s, p) => s + p.monto, 0);
+  document.getElementById("resumen").textContent =
+    `Pedidos pagados: ${pagados.size} · Cobrado: $${vendido.toFixed(2)}`;
+
+  document.getElementById("lista").innerHTML = lista.map(p => `
+    <div class="p ${p.estado} ${nuevos.includes(p.id) ? "nuevo" : ""}">
+      <b>Pedido ${p.id.slice(-6)}</b> · ${nombres[p.estado] || p.estado} · $${p.total}<br>
+      <small>${p.nombre || "Sin nombre"} · ${p.entrega || "Sin punto de entrega"}</small><br>
+      <small>${p.lineas.map(l => l.cantidad + " x " + l.nombre).join(", ")}</small><br>
+      ${p.estado === "pagado" ? `<button onclick="mover('${p.id}','en_camino')">En camino</button>` : ""}
+      ${p.estado === "en_camino" ? `<button onclick="mover('${p.id}','entregado')">Entregado</button>` : ""}
+    </div>`).join("");
+}
+cargar();
+setInterval(cargar, 2000);
+</script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gomitas y Chicharrines - Pedidos</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #fff7ec; color: #222; }
+  main { max-width: 440px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
+  p.sub { margin: 0 0 16px; color: #666; }
+  .card { background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .prod { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .prod b { display: block; }
+  .ctrl { display: flex; align-items: center; gap: 8px; }
+  .ctrl button { width: 34px; height: 34px; border-radius: 50%; border: none; background: #ff7a00; color: #fff; font-size: 1.2rem; }
+  input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 10px; margin-top: 8px; font-size: 1rem; }
+  .total { font-size: 1.2rem; font-weight: 700; text-align: right; margin: 12px 0; }
+  .btn { width: 100%; padding: 14px; border: none; border-radius: 12px; background: #222; color: #fff; font-size: 1.05rem; }
+  .btn:disabled { opacity: .5; }
+  #pago { text-align: center; }
+  #pago img { width: 280px; max-width: 100%; }
+  .estado { font-weight: 700; padding: 10px; border-radius: 10px; margin-top: 10px; }
+  .pendiente { background: #fff1c2; }
+  .pagado { background: #c9f2d0; font-size: 1.3rem; }
+  .error { background: #ffd2d2; }
+  .oculto { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gomitas y Chicharrines</h1>
+  <p class="sub">Haz tu pedido y paga con CoDi desde la app de tu banco.</p>
+
+  <section id="formulario">
+    <div id="productos"></div>
+    <div class="card">
+      <input id="nombre" placeholder="Tu nombre">
+      <input id="entrega" placeholder="Punto de entrega (salón, edificio, calle)">
+    </div>
+    <div class="total">Total: $<span id="total">0</span></div>
+    <button class="btn" id="pedir">Pedir y pagar con CoDi</button>
+  </section>
+
+  <section id="pago" class="card oculto">
+    <h2>Escanea con la app de tu banco</h2>
+    <img id="qr" alt="Código QR de cobro CoDi">
+    <div id="estado" class="estado pendiente">Esperando pago...</div>
+    <p id="nota" class="sub"></p>
+  </section>
+</main>
+
+<script>
+const productos = {
+  gomitas: { nombre: "Gomitas enchiladas", precio: 25 },
+  chicharrines: { nombre: "Chicharrines con salsa", precio: 20 },
+  combo: { nombre: "Combo gomitas + chicharrines", precio: 40 },
+};
+const cant = { gomitas: 0, chicharrines: 0, combo: 0 };
+
+function pintar() {
+  const cont = document.getElementById("productos");
+  cont.innerHTML = "";
+  let total = 0;
+  for (const [k, p] of Object.entries(productos)) {
+    total += p.precio * cant[k];
+    const d = document.createElement("div");
+    d.className = "card prod";
+    d.innerHTML = `<div><b>${p.nombre}</b>$${p.precio}</div>
+      <div class="ctrl"><button data-k="${k}" data-d="-1">-</button><span>${cant[k]}</span><button data-k="${k}" data-d="1">+</button></div>`;
+    cont.appendChild(d);
+  }
+  document.getElementById("total").textContent = total;
+}
+document.getElementById("productos").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  cant[b.dataset.k] = Math.max(0, Math.min(20, cant[b.dataset.k] + Number(b.dataset.d)));
+  pintar();
+});
+pintar();
+
+document.getElementById("pedir").addEventListener("click", async () => {
+  const btn = document.getElementById("pedir");
+  btn.disabled = true; btn.textContent = "Generando cobro...";
+  try {
+    const r = await fetch("/api/pedidos", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        items: cant,
+        nombre: document.getElementById("nombre").value,
+        entrega: document.getElementById("entrega").value,
+      }),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "Error");
+    document.getElementById("formulario").classList.add("oculto");
+    document.getElementById("pago").classList.remove("oculto");
+    document.getElementById("qr").src = data.qrImagen;
+    document.getElementById("nota").textContent =
+      `Pedido ${data.id.slice(-6)} · Monto a pagar: $${data.monto}`;
+    seguir(data.id);
+  } catch (e) {
+    alert(e.message);
+    btn.disabled = false; btn.textContent = "Pedir y pagar con CoDi";
+  }
+});
+
+function seguir(id) {
+  const el = document.getElementById("estado");
+  const t = setInterval(async () => {
+    const r = await fetch("/api/pedidos/" + id);
+    if (!r.ok) return;
+    const p = await r.json();
+    if (p.estado === "pagado" || p.estado === "en_camino" || p.estado === "entregado") {
+      el.className = "estado pagado";
+      el.textContent = "Pago recibido. Tu pedido va en camino.";
+      document.getElementById("qr").classList.add("oculto");
+      clearInterval(t);
+    } else if (p.estado === "expirado" || p.estado === "rechazado") {
+      el.className = "estado error";
+      el.textContent = p.estado === "expirado" ? "El cobro expiró. Recarga para intentar de nuevo." : "El pago fue rechazado.";
+      clearInterval(t);
+    }
+  }, 2000);
+}
+</script>
+</body>
+</html>

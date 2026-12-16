@@ -7,6 +7,12 @@ const PEY_API_KEY = process.env.PEY_API_KEY;
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || "";
 const DEMO = process.env.DEMO === "1"; // si es 1, todo cobro es de $0.01
 
+if (!PEY_API_KEY) console.error("Falta PEY_API_KEY");
+
+// Red de seguridad: que un error suelto no tire el proceso (se perderían los pedidos en memoria)
+process.on("unhandledRejection", (e) => console.error("unhandledRejection", e));
+process.on("uncaughtException", (e) => console.error("uncaughtException", e));
+
 // Catálogo: el precio se calcula aquí, nunca se acepta del cliente
 const PRODUCTOS = {
   gomitas: { nombre: "Gomitas enchiladas", precio: 25 },
@@ -23,7 +29,6 @@ const app = express();
 // ---------- Webhook (necesita el cuerpo crudo para verificar la firma) ----------
 app.post("/webhook", express.raw({ type: "*/*" }), (req, res) => {
   const raw = req.body.toString("utf8");
-  console.log("WEBHOOK headers:", JSON.stringify(req.headers));
   console.log("WEBHOOK body:", raw);
 
   if (WEBHOOK_SECRET) {
@@ -55,15 +60,21 @@ app.post("/webhook", express.raw({ type: "*/*" }), (req, res) => {
     return res.status(200).send("ok"); // responder 200 para que no reintente sin fin
   }
 
-  if (/paid|pagad|complet|success|succeed|approved|liquidad|settled/.test(estadoTxt)) {
-    if (pedido.estado !== "pagado") {
+  // Orden importa: expiración/rechazo primero, luego descartar textos negados, y al final "pagado"
+  const ES_EXP = /expir/;
+  const ES_RECH = /reject|rechaz|fail|declin|cancel/;
+  const NO_PAGO = /unpaid|not.?paid|no.?pagad|incomplet|unsuccess|disapprov|unsettl|pending|pendiente/;
+  const ES_PAGO = /paid|pagad|complet|success|succeed|approved|liquidad|settled/;
+
+  if (ES_EXP.test(estadoTxt)) {
+    if (pedido.estado === "pendiente_pago") pedido.estado = "expirado";
+  } else if (ES_RECH.test(estadoTxt)) {
+    if (pedido.estado === "pendiente_pago") pedido.estado = "rechazado";
+  } else if (!NO_PAGO.test(estadoTxt) && ES_PAGO.test(estadoTxt)) {
+    if (!pedido.pagadoEn) { // idempotente: un reintento no retrocede en_camino/entregado
       pedido.estado = "pagado";
       pedido.pagadoEn = new Date().toISOString();
     }
-  } else if (/expir/.test(estadoTxt)) {
-    if (pedido.estado === "pendiente_pago") pedido.estado = "expirado";
-  } else if (/reject|rechaz|fail|cancel/.test(estadoTxt)) {
-    if (pedido.estado === "pendiente_pago") pedido.estado = "rechazado";
   }
 
   console.log("Pedido", pedido.id, "->", pedido.estado);
@@ -79,7 +90,7 @@ app.post("/api/pedidos", async (req, res) => {
     let total = 0;
     const lineas = [];
     for (const [clave, cant] of Object.entries(items)) {
-      const p = PRODUCTOS[clave];
+      const p = Object.hasOwn(PRODUCTOS, clave) ? PRODUCTOS[clave] : null;
       const n = Math.max(0, Math.min(20, parseInt(cant, 10) || 0));
       if (p && n > 0) {
         total += p.precio * n;
@@ -87,6 +98,10 @@ app.post("/api/pedidos", async (req, res) => {
       }
     }
     if (!lineas.length) return res.status(400).json({ error: "Elige al menos un producto." });
+
+    const nom = typeof nombre === "string" ? nombre.trim().slice(0, 60) : "";
+    const ent = typeof entrega === "string" ? entrega.trim().slice(0, 120) : "";
+    if (!nom || !ent) return res.status(400).json({ error: "Escribe tu nombre y el punto de entrega." });
 
     const id = String(Date.now()); // también se usa como numRef
     const monto = DEMO ? 0.01 : total;
@@ -103,11 +118,12 @@ app.post("/api/pedidos", async (req, res) => {
         numRef: id.slice(-7),
         expiration: 600,
       }),
+      signal: AbortSignal.timeout(15000),
     });
     const data = await r.json();
     if (!r.ok || !data.qrString) {
       console.log("Error Pey:", r.status, JSON.stringify(data));
-      return res.status(502).json({ error: "No se pudo generar el cobro CoDi.", detalle: data });
+      return res.status(502).json({ error: "No se pudo generar el cobro CoDi." });
     }
 
     const qrImagen = await QRCode.toDataURL(data.qrString, { width: 320, margin: 1 });
@@ -115,8 +131,8 @@ app.post("/api/pedidos", async (req, res) => {
       id,
       numRef: id.slice(-7),
       cobroId: data.id,
-      nombre: String(nombre).slice(0, 60),
-      entrega: String(entrega).slice(0, 120),
+      nombre: nom,
+      entrega: ent,
       lineas,
       total,
       monto,
@@ -155,7 +171,7 @@ app.post("/api/pedidos/:id/estado", (req, res) => {
   const p = pedidos.get(req.params.id);
   const nuevo = req.body?.estado;
   if (!p) return res.status(404).json({ error: "No existe" });
-  if (!["en_camino", "entregado"].includes(nuevo) || p.estado === "pendiente_pago") {
+  if (!p.pagadoEn || !["en_camino", "entregado"].includes(nuevo)) {
     return res.status(400).json({ error: "Cambio no permitido" });
   }
   p.estado = nuevo;
@@ -163,5 +179,8 @@ app.post("/api/pedidos/:id/estado", (req, res) => {
 });
 
 app.use(express.static("public"));
+
+// Errores de Express (p. ej. JSON inválido): respuesta limpia, sin stack trace
+app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: "Solicitud inválida." }));
 
 app.listen(PORT, () => console.log(`Servidor en puerto ${PORT}${DEMO ? " (modo demo $0.01)" : ""}`));

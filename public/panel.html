@@ -32,6 +32,7 @@
 <script>
 const nombres = { pendiente_pago: "Esperando pago", pagado: "Pagado", en_camino: "En camino",
   entregado: "Entregado", expirado: "Expirado", rechazado: "Rechazado" };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let pagadosVistos = null;
 let audio = null;
 
@@ -71,7 +72,7 @@ async function cargar() {
   document.getElementById("lista").innerHTML = lista.map(p => `
     <div class="p ${p.estado} ${nuevos.includes(p.id) ? "nuevo" : ""}">
       <b>Pedido ${p.id.slice(-6)}</b> · ${nombres[p.estado] || p.estado} · $${p.total}<br>
-      <small>${p.nombre || "Sin nombre"} · ${p.entrega || "Sin punto de entrega"}</small><br>
+      <small>${esc(p.nombre) || "Sin nombre"} · ${esc(p.entrega) || "Sin punto de entrega"}</small><br>
       <small>${p.lineas.map(l => l.cantidad + " x " + l.nombre).join(", ")}</small><br>
       ${p.estado === "pagado" ? `<button onclick="mover('${p.id}','en_camino')">En camino</button>` : ""}
       ${p.estado === "en_camino" ? `<button onclick="mover('${p.id}','entregado')">Entregado</button>` : ""}

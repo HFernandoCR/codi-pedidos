@@ -83,6 +83,7 @@ pintar();
 
 document.getElementById("pedir").addEventListener("click", async () => {
   const btn = document.getElementById("pedir");
+  if (!document.getElementById("nombre").value.trim() || !document.getElementById("entrega").value.trim()) { alert("Escribe tu nombre y el punto de entrega."); return; }
   btn.disabled = true; btn.textContent = "Generando cobro...";
   try {
     const r = await fetch("/api/pedidos", {
